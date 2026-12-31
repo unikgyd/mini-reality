@@ -1,0 +1,8 @@
+/target/
+/dist/
+.DS_Store
+._*
+*.swp
+*~
+config.toml
+sub_cache.txt

@@ -1,0 +1,94 @@
+name: Release Server
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Run unit tests
+        run: cargo test --locked || cargo test
+
+  build:
+    needs: test
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            short: x86_64
+            rustflags: "-C target-feature=+crt-static,+aes,+sse4.2,+pclmulqdq"
+          - target: aarch64-unknown-linux-musl
+            short: aarch64
+            rustflags: "-C target-feature=+crt-static,+aes,+sha2,+neon -C link-self-contained=yes -C linker=rust-lld"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Build static optimized release binary
+        env:
+          RUSTFLAGS: ${{ matrix.rustflags }}
+        run: |
+          cargo build --release --target ${{ matrix.target }}
+          file target/${{ matrix.target }}/release/mini-reality
+          ls -lh target/${{ matrix.target }}/release/mini-reality
+
+      - name: Package server bundle
+        run: |
+          TAG="${GITHUB_REF_NAME:-dev}"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [[ "$TAG" != v* ]]; then
+            TAG="dev-$(git rev-parse --short HEAD)"
+          fi
+          SHORT="${{ matrix.short }}"
+          BUNDLE="mini-reality-${TAG}-${SHORT}"
+          mkdir -p dist "$BUNDLE"
+          cp "target/${{ matrix.target }}/release/mini-reality" "$BUNDLE/"
+          cp -r deploy "$BUNDLE/"
+          cp README.md README_zh.md "$BUNDLE/"
+          (cd "$BUNDLE" && sha256sum mini-reality > SHA256SUMS)
+          tar -czf "dist/${BUNDLE}-musl.tar.gz" "$BUNDLE"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mini-reality-${{ matrix.short }}
+          path: dist/*.tar.gz
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - run: cd dist && sha256sum *.tar.gz > SHA256SUMS.txt
+      - uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: dist/*
